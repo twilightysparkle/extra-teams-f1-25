@@ -9,8 +9,9 @@ parts add the teams; this plugin does the parts data can't:
 - **Menu car livery** (2026 only): the Konnersport car in the Grand Prix / Time Trial team select (focused car and tile),
   the My Team tile and the Driver Career team select spawns in its livery instead of bare.
 
-One source, two DLLs: `XT_YEAR=2025` builds `extra_teams_2025.dll` (filter only), `XT_YEAR=2026` builds
-`extra_teams_2026.dll` (filter + menu car livery). Each moves only its own teams, so both addons run together.
+Two DLLs: `src/extra_teams.cpp` builds `extra_teams_2026.dll` (filter + menu car livery); `src/extra_teams_2025.cpp`
+builds `extra_teams_2025.dll` (filter, plus for the "both teams" option: the F1 2026 season pack check with a one-time
+warning, and the 2025 Driver Career grid). Each moves only its own teams, so both addons run together.
 
 ## How it finds the game code
 
