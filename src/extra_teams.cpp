@@ -102,10 +102,13 @@ void filter()
         !mem::read(mgr + SESSION_BEGIN, begin) || !mem::read(mgr + SESSION_END, end))
         return;
     std::string mode = mode_name(holder);
-#if XT_YEAR != 2026
+#if XT_YEAR == 2026
+    if (mode.rfind("time_trial", 0) == 0)
+        return;
+#else
     if (mode.rfind("grand_prix", 0) != 0)
         return;
-#endif  // 2026 (0.9.1): every mode - the stock f1_2026 rows reach careers too; only drops 130 when a My Team car is there
+#endif  // 2026 (0.9.1): every mode except time_trial - stock f1_2026 rows reach careers too; time_trial has no 24-box limit
     if (!begin || end < begin || (end - begin) % RECORD || (end - begin) / RECORD > MAX_ENTRANTS) {
         swofty::log("[extra-teams] My Team filter: %s session entrants unreadable (begin %p end %p), left alone", mode.c_str(),
                     (void *)begin, (void *)end);
@@ -407,9 +410,9 @@ void *near_jump(uint8_t *from, void *to)
     }
     uint8_t *t = near_block + near_used;
     near_used += 16;
-    t[0] = 0x48, t[1] = 0xb8;  // mov rax, imm64
-    std::memcpy(t + 2, &to, 8);
-    t[10] = 0xff, t[11] = 0xe0;  // jmp rax
+    // ff 25 00 00 00 00 <imm64>: jmp qword ptr [rip+0] (14 bytes, clobbers no registers)
+    t[0] = 0xff, t[1] = 0x25, t[2] = 0, t[3] = 0, t[4] = 0, t[5] = 0;
+    std::memcpy(t + 6, &to, 8);
     return t;
 }
 
@@ -886,6 +889,35 @@ void arm_spec_livery()
 }
 
 #if XT_YEAR == 2026
+// 1.0.5: Time Trial replaces the 26-car entrant list with a 17-car list where Konnersport has livery key 0x3fff0000
+// (no livery set) before the next flow state lets livery_pass patch it. Hook the two Ent_Get_VehicleCustomisation
+// callers that hold EntrantRecord* in rax (0x142a9bd05) and rdi (0x1416ce11f): for team 130 with key 0x3fffxxxx,
+// return our Konnersport vehicle_customisation row directly.
+uint32_t sess_logged;
+} // namespace
+extern "C" {
+void *__fastcall xt_sess_lookup(void *store, uint32_t key, uintptr_t entrant);
+}
+namespace {
+__attribute__((naked)) void xt_sess_stub_rax()
+{
+    asm volatile("movq %rax, %r8\n jmp xt_sess_lookup");
+}
+__attribute__((naked)) void xt_sess_stub_rdi()
+{
+    asm volatile("movq %rdi, %r8\n jmp xt_sess_lookup");
+}
+
+void arm_session_livery()
+{
+    if (!lookup_orig)
+        return;
+    Site s1{"session lookup (entrant rax)", parse("8B 78 5C 8B 50 64 48 8B 4E 30 E8 ?? ?? ?? ?? 48 85 C0 0F 84"), 10};
+    Site s2{"session lookup (entrant rdi)", parse("40 84 ED 74 1C 8B 57 64 48 89 D9 E8 ?? ?? ?? ?? 48 85 C0 74 0C 80 78 38"), 11};
+    redirect(s1, reinterpret_cast<void *>(&xt_sess_stub_rax));
+    redirect(s2, reinterpret_cast<void *>(&xt_sess_stub_rdi));
+}
+
 // 0.9.22 (a): the driver career Team Select (0x14187a680) takes the focused car's look from a per-team list that has no
 // Konnersport, so its rbx (customisation row) is null and the car stays bare. At "mov [rsp+20h],rbx" (0x14187b55b, just
 // before the spec build; r14 = vehicle row, [r14] = vehicle key) a 5-byte jmp runs xt_career_row: vehicle u16 219 without
@@ -978,6 +1010,28 @@ void livery_pass(const char *state)
 
 #if XT_YEAR == 2026
 extern "C" {
+void *__fastcall xt_sess_lookup(void *store, uint32_t key, uintptr_t entrant)
+{
+    uint16_t team = 0;
+    uint32_t vkey = 0;
+    bool have_ent = entrant && mem::read(entrant + TEAM, team) && mem::read(entrant + 0x5c, vkey);
+    if (have_ent && team == KONNER_26 && (key >> 16) == 0x3fff) {
+        if (konner_key == 0xffffffff && store && lookup_orig)
+            konner_key = find_konner_key(store);
+        if (konner_key != 0xffffffff && lookup_orig) {
+            void *rec = lookup_orig(store, konner_key);
+            if (sess_logged++ < 40)
+                swofty::log("[extra-teams] session lookup: team %u veh %u key %08x -> Konnersport row %08x (%s)",
+                            team, vkey >> 16, key, konner_key, rec ? "swapped" : "null");
+            if (rec)
+                return rec;
+        }
+    } else if (have_ent && (team == KONNER_26 || (vkey >> 16) == VEH_KONNER_26 || (key >> 16) == 0x3fff) &&
+               sess_logged++ < 40) {
+        swofty::log("[extra-teams] session lookup: team %u veh %u key %08x (kept)", team, vkey >> 16, key);
+    }
+    return lookup_orig ? lookup_orig(store, key) : nullptr;
+}
 void *__fastcall xt_career_row(void *row, uintptr_t vehicle)
 {
     uint32_t vkey = 0;
@@ -1004,6 +1058,7 @@ SWOFTY_ON_LOAD
     arm_entry_log();    // not only a log: sets last_store + lookup_orig, which spec_wrap needs
     arm_spec_livery();
     arm_career_livery();
+    arm_session_livery();
 #elif !defined(XT_YEAR)
     arm_menu_livery();
     arm_entry_log();
